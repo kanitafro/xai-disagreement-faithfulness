@@ -125,7 +125,7 @@ A rank swap between two nearly tied features is less dangerous than a sign flip.
 
 ### 5.4 Why disagreement happens
 1. **Different mathematical questions.** LIME fits a local surrogate; SHAP allocates coalition credit relative to a baseline [@ribeiro2016why; @lundberg2017unified].
-2. **Off-manifold “unicorn” perturbations.** When features are correlated, mutating one while holding the others fixed creates unrealistic inputs — this is exactly the mechanism controlled by \$rho \in \{0.0, 0.3, 0.6, 0.9\}$.
+2. **Off-manifold “unicorn” perturbations.** When features are correlated, mutating one while holding the others fixed creates unrealistic inputs — this is exactly the mechanism controlled by $\rho \in \{0.0, 0.3, 0.6, 0.9\}$.
 3. **Smooth surfaces vs. jagged cliffs.** Linear/additive models are forgiving; gradient-boosted trees with thresholds and interactions create sharp kinks where local approximations split.
 4. **Measurement artifacts.** Background choice, output scale, and LIME's own sampling randomness can manufacture disagreement unrelated to model unreliability — hence fixed targets, shared background, and LIME seed variance as a baseline.
 
@@ -145,11 +145,75 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
     - **Second dataset**: Keep it as a publication extension, not a Week 1–3 requirement. Add it only after the course submission, when the synthetic grid and HELOC pipeline are stable.
 
 
-## 7. Citations (Week 1 Reference List)
+## 7. Adding a Third Model Class — Multi-Layer Perceptron (MLP)
+
+### 7.1 Rationale and research question link
+
+Our current design compares **Logistic Regression** (linear, interpretable) and **GBDT** (non-linear, tree-based, discontinuous) [@lundberg2020local]. Adding an **MLP** gives a third, fundamentally different model geometry:
+
+- **Smooth but highly non-linear:** no axis-aligned splits; gradients are defined everywhere.
+- **Dense interactions:** every output depends on every input, unlike sparse trees or linear additive terms.
+- **Different attribution behavior:** SHAP requires gradient-based approximation (`DeepExplainer` / `GradientExplainer`) rather than `TreeExplainer` or `LinearExplainer`.
+
+This directly strengthens **H3** (“model class matters”): we can test whether LIME–SHAP disagreement behaves differently on a smooth neural surface versus a jagged tree surface, and whether disagreement-as-warning is model-class-dependent.
+
+### 7.2 Architecture (compact tabular MLP)
+
+Keep the network small and deterministic — a large network is unnecessary for `d = 8` and would add variance without benefit.
+
+| Component | Specification |
+| :--- | :--- |
+| Input | \(d = 8\) continuous features (standardized) |
+| Hidden layers | 2 layers × 64 units, ReLU activation |
+| Output | 1 unit, sigmoid (class-1 probability) |
+| Dropout | 0.0 (no dropout — keeps explanations stable) |
+| Regularization | L2 weight decay \(10^{-4}\) |
+| Loss | Binary cross-entropy |
+| Optimizer | Adam, lr \(= 10^{-3}\), weight decay \(10^{-4}\) |
+| Batch size | 64 |
+| Epochs | 100 with early stopping on validation loss (patience 10) |
+| Seeds | 5 seeds per configuration, matching LR and GBDT |
+
+**Why this size:** the synthetic grid is \(d = 8\) and HELOC is \(\approx 23\) features after preprocessing. A 2×64 MLP has enough capacity to represent the pairwise interaction structure \(x_i x_j\) but remains small enough for per-instance gradient-based SHAP to be fast. Recent tabular benchmarks show compact MLPs are competitive with tree ensembles on tabular data while being simpler to explain with `DeepExplainer`.
+
+### 7.3 Hardware and training budget (NVIDIA L40S, 48 GB)
+
+- **Device:** single NVIDIA L40S, 48 GB GDDR6, Ada Lovelace. The MLP is tiny relative to VRAM; the L40S is used for **training speed and parallel seed runs**, not for capacity.
+- **Per-configuration training time:** < 2 minutes for 500 samples (synthetic) and < 5 minutes for HELOC (≈ 10.5k rows), including 5 seeds.
+- **Explainability compute:** `DeepExplainer` is a backward-pass method — roughly **one backward pass per background sample** instead of thousands of forward passes. With a 100–200 row background, per-instance explanation is on the order of milliseconds to a few hundred milliseconds .
+- **Total MLP overhead:** the MLP adds a third model class to the existing \(4 \rho \times 2 \text{interaction} \times 5 \text{seed} = 40\)-config synthetic grid plus HELOC. This is well within the 21-day budget and does not require reducing the LR/GBDT grid.
+
+### 7.4 Explainer decision for the MLP
+
+| Explainer | Implementation | Why |
+| :--- | :--- | :--- |
+| **SHAP** | `shap.DeepExplainer` with a **fixed background of 100–200 training rows** | Fast gradient-based SHAP approximation for neural networks; averages over the background distribution so attributions sum approximately to $f(x) - E[f(x)]$ |
+| **LIME** | Same `LimeTabularExplainer` configuration as LR/GBDT: `num_samples=1000`, `discretize_continuous=False`, fixed `random_state` | Keeps the explainer configuration identical across model classes, so disagreement is attributable to model geometry, not explainer settings |
+
+**Why not `KernelExplainer` for the MLP:** `KernelExplainer` is model-agnostic but requires thousands of forward passes per instance; it is too slow for the full grid and LIME seed-variance runs. `DeepExplainer` is the standard neural-network SHAP path in the `shap` library.
+
+**Why not `GradientExplainer` as primary:** `GradientExplainer` (Expected Gradients) is a valid alternative and sometimes more stable for MLPs, but `DeepExplainer` is the more widely used default for tabular neural networks and is directly comparable to the `TreeExplainer` / `LinearExplainer` setup via the shared background-sample protocol. We document `GradientExplainer` as a robustness check in the limitations/future-work section, not as the main explainer.
+
+### 7.5 Updated experimental grid
+
+| Dimension | LR | GBDT | MLP |
+| :--- | :--- | :--- | :--- |
+| Synthetic $\rho$ grid | 0.0, 0.3, 0.6, 0.9 | same | same |
+| Interaction | additive, pairwise | same | same |
+| Seeds | 5 | 5 | 5 |
+| SHAP explainer | `LinearExplainer` | `TreeExplainer` (interventional) | `DeepExplainer` (fixed background) |
+| LIME explainer | `LimeTabularExplainer` | same | same |
+| HELOC | yes | yes | yes |
+| Faithfulness metrics | marginal + conditional masking | same | same |
+
+The MLP is **not** a replacement for LR or GBDT — it is a third model class that lets us answer whether the disagreement–faithfulness relationship is specific to tree geometry or generalizes to smooth neural surfaces.
+
+
+## 8. Citations (Week 1 Reference List)
 
 ```bibtex
 @article{krishna2024disagreement,
-  title   = {The Disagreement Problem in Explainable Machine Learning: A Practitioner's Perspective},
+  title   = {{The Disagreement Problem in Explainable Machine Learning: A Practitioner's Perspective}},
   author  = {Krishna, Satyapriya and Han, Tessa and Gu, Alex and Wu, Steven and Jabbari, Shahin and Lakkaraju, Himabindu},
   journal = {Transactions on Machine Learning Research},
   year    = {2024},
@@ -157,7 +221,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @article{agarwal2022openxai,
-  title   = {OpenXAI: Towards a Transparent Evaluation of Model Explanations},
+  title   = {{OpenXAI: Towards a Transparent Evaluation of Model Explanations}},
   author  = {Agarwal, Chirag and Krishna, Satyapriya and Saxena, Eshika and Pawelczyk, Martin and Johnson, Nari and Puri, Isha and Zitnik, Marinka and Lakkaraju, Himabindu},
   journal = {Advances in Neural Information Processing Systems},
   volume  = {35},
@@ -166,7 +230,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @article{bilodeau2024impossibility,
-  title   = {Impossibility theorems for feature attribution},
+  title   = {{Impossibility theorems for feature attribution}},
   author  = {Bilodeau, Blair and Jaques, Natasha and Koh, Pang Wei and Kim, Been},
   journal = {Proceedings of the National Academy of Sciences},
   volume  = {121},
@@ -177,7 +241,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @inproceedings{roy2022why,
-  title        = {Why Don't XAI Techniques Agree? Characterizing the Disagreements Between Post-hoc Explanations of Defect Predictions},
+  title        = {{Why Don't XAI Techniques Agree? Characterizing the Disagreements Between Post-hoc Explanations of Defect Predictions}},
   author       = {Roy, Saumendu and Laberge, Gabriel and Roy, Banani and Khomh, Foutse and Nikanjam, Amin and Mondal, Saikat},
   booktitle    = {2022 IEEE International Conference on Software Maintenance and Evolution (ICSME)},
   pages        = {444--448},
@@ -186,7 +250,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @inproceedings{liu2021xai,
-  title     = {Synthetic Benchmarks for Scientific Research in Explainable Machine Learning},
+  title     = {{Synthetic Benchmarks for Scientific Research in Explainable Machine Learning}},
   author    = {Liu, Yang and Khandagale, Sujay and White, Colin and Neiswanger, Willie},
   booktitle = {Proceedings of the Neural Information Processing Systems Track on Datasets and Benchmarks},
   volume    = {1},
@@ -194,7 +258,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @inproceedings{ribeiro2016why,
-  title     = {``Why Should I Trust You?'': Explaining the Predictions of Any Classifier},
+  title     = {{``Why Should I Trust You?'': Explaining the Predictions of Any Classifier}},
   author    = {Ribeiro, Marco Tulio and Singh, Sameer and Guestrin, Carlos},
   booktitle = {Proceedings of the 22nd ACM SIGKDD International Conference on Knowledge Discovery and Data Mining},
   pages     = {1135--1144},
@@ -203,7 +267,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @inproceedings{lundberg2017unified,
-  title     = {A Unified Approach to Interpreting Model Predictions},
+  title     = {{A Unified Approach to Interpreting Model Predictions}},
   author    = {Lundberg, Scott M. and Lee, Su-In},
   booktitle = {Advances in Neural Information Processing Systems},
   volume    = {30},
@@ -212,7 +276,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @article{lundberg2020local,
-  title   = {From local explanations to global understanding with explainable AI for trees},
+  title   = {{From local explanations to global understanding with explainable AI for trees}},
   author  = {Lundberg, Scott M. and Erion, Gabriel and Chen, Hugh and DeGrave, Alex and Prutkin, Jordan M. and Nair, Bala and Katz, Ronit and Himmelfarb, Jonathan and Bansal, Nisha and Lee, Su-In},
   journal = {Nature Machine Intelligence},
   volume  = {2},
@@ -223,7 +287,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @inproceedings{janzing2020feature,
-  title        = {Feature relevance quantification in explainable AI: A causal problem},
+  title        = {{Feature relevance quantification in explainable AI: A causal problem}},
   author       = {Janzing, Dominik and Minorics, Lenon and Bl{\"o}baum, Patrick},
   booktitle    = {International Conference on Artificial Intelligence and Statistics},
   pages        = {2907--2916},
@@ -232,7 +296,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @misc{fico2018heloc,
-  title        = {FICO Explainable Machine Learning Challenge: HELOC Dataset},
+  title        = {{FICO Explainable Machine Learning Challenge: HELOC Dataset}},
   author       = {{Fair Isaac Corporation}},
   year         = {2018},
   howpublished = {[Data set]},
@@ -240,7 +304,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @misc{openml2024heloc,
-  title        = {HELOC (Home Equity Line of Credit)},
+  title        = {{HELOC (Home Equity Line of Credit)}},
   author       = {{OpenML}},
   year         = {2024},
   howpublished = {[Data set]},
@@ -248,7 +312,7 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 }
 
 @article{vanschoren2013openml,
-  title   = {OpenML: Networked science in machine learning},
+  title   = {{OpenML: Networked science in machine learning}},
   author  = {Vanschoren, Joaquin and van Rijn, Jan N. and Bischl, Bernd and Torgo, Luis},
   journal = {ACM SIGKDD Explorations Newsletter},
   volume  = {15},
@@ -272,7 +336,44 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 | HELOC dataset | `fico2018heloc`, `openml2024heloc` |
 | Optional recent unit-test benchmark | `lee2025xaiunits` |
 
-## 8. Next Steps (Week 1 remaining → Week 2)
+
+### 8.1 Additional citations for the MLP section
+
+```bibtex
+@article{lundberg2020local,
+  title   = {{From local explanations to global understanding with explainable AI for trees}},
+  author  = {Lundberg, Scott M. and Erion, Gabriel and Chen, Hugh and DeGrave, Alex and Prutkin, Jordan M. and Nair, Bala and Katz, Ronit and Himmelfarb, Jonathan and Bansal, Nisha and Lee, Su-In},
+  journal = {Nature Machine Intelligence},
+  volume  = {2},
+  number  = {1},
+  pages   = {56--67},
+  year    = {2020},
+  doi     = {10.1038/s42256-019-0138-9}
+}
+
+@inproceedings{shrikumar2017learning,
+  title     = {{Learning Important Features Through Propagating Activation Differences}},
+  author    = {Shrikumar, Avanti and Greenside, Peyton and Kundaje, Anshul},
+  booktitle = {Proceedings of the 34th International Conference on Machine Learning},
+  pages     = {3145--3153},
+  year      = {2017},
+  series    = {Proceedings of Machine Learning Research},
+  volume    = {70}
+}
+```
+
+`shrikumar2017learning` is the **DeepLIFT** paper — the per-node attribution rules that **DeepExplainer** builds on . Cite it alongside `lundberg2017unified` when describing how **DeepExplainer** produces neural-network SHAP values
+
+---
+
+### Summary of what this adds
+
+- **Model:** 2×64 ReLU MLP, 5 seeds, same grid and HELOC as LR/GBDT.
+- **Explainer:** `shap.DeepExplainer` (fixed 100–200 row background) + the same LIME configuration as the other models.
+- **Hardware:** L40S is more than sufficient; training is minutes per configuration, and `DeepExplainer` is a backward-pass approximation, not a sampling method.
+- **Why it matters:** it gives a third, smooth non-linear geometry to test H3, with a literature-grounded explainer choice rather than `KernelExplainer`.
+
+## 9. Next Steps (Week 1 remaining → Week 2)
 * `src/models.py` — Logistic Regression + XGBoost/LightGBM, deterministic seeds.
 * `src/explainers.py` — implement the locked configuration (Section 4); shared background, shared probability target.
 * `src/disagreement.py` — top-k overlap, Spearman/Kendall rank agreement, sign agreement, LIME seed variance.
@@ -283,4 +384,3 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 * **HELOC loader** — src/real_data.py with documented special-value policy.
 
 **Week 1 exit criterion**: smoke test passes end-to-end on 1 seed, pytest `tests/` green, and the timing benchmark gives a green light for the Week 2 full grid.
-
