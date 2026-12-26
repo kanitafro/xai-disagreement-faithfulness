@@ -78,9 +78,13 @@ Feature generation follows the **OpenXAI SynthGauss** mechanism [@agarwal2022ope
     * **Why**: This is the standard tabular LIME implementation. Reducing num_samples from the default 5000 keeps runtime manageable without changing the method’s logic.
 
 * **SHAP for Logistic Regression**
-    * Use `shap.LinearExplainer`, not KernelExplainer.
-    * **Citations**: `lundberg2017unified` for the *SHAP framework*; `lundberg2020local` for the *SHAP implementation lineage* and the linear/tree explainer family.
-    * **Why**: `LinearExplainer` computes exact SHAP values for linear models. KernelSHAP is model-agnostic but computationally prohibitive for your full grid. The SHAP paper explicitly presents model-specific explainers as part of the unified framework; `LinearExplainer` is the correct exact option for logistic regression.
+    * Explain the class-1 **probability** (`predict_proba(X)[:, 1]`) with a model-agnostic SHAP explainer and the shared background sample (`shap.maskers.Independent`, same 100 rows as TreeSHAP). Do **not** use `LinearExplainer`.
+    * **Synthetic data (d = 8)**: `shap.explainers.Exact` — exact interventional SHAP values (2^8 = 256 coalitions), no sampling noise, and fast (~0.4 s per 200 rows in our check).
+    * **HELOC (d ≈ 23)**: exact is infeasible (2^23 coalitions), so use `shap.PermutationExplainer` with `max_evals >= 3000` and a fixed `seed`.
+    * **Citations**: `lundberg2017unified` for the *SHAP framework*; `strumbelj2014explaining` for the permutation-sampling estimate of Shapley values that `PermutationExplainer` implements.
+    * **Why not `LinearExplainer`**: it explains the model's **log-odds**, not the probability (checked: its SHAP values + base value equal `decision_function`, not `predict_proba`). With a probability target it would make LIME and SHAP explain different outputs and create artificial disagreement.
+    * **Sampling noise (important)**: `PermutationExplainer` is an approximation, so its own randomness can look like LIME–SHAP disagreement. In our check (d = 23, 100 background rows), the mean difference between two seeds, relative to the mean |SHAP value|, was 6.5% with the default `max_evals`, 4.0% at 1000, 2.5% at 3000 and 1.3% at 10000 (about 5 s per 100 rows at 3000). We therefore (1) use at least 3000 evaluations and (2) run SHAP with two seeds on HELOC and report this SHAP seed noise next to LIME's seed variance as a noise floor. TreeSHAP and Exact have no such noise.
+    * **Side effect (wanted)**: on the probability scale logistic regression is no longer linear, so LIME and SHAP no longer agree by construction. The pilot's degenerate LR result came from explaining log-odds.
 
 * **SHAP for Gradient-Boosted Trees**
     * Use `shap.TreeExplainer` with `feature_perturbation="interventional"` and a shared background sample.
@@ -91,17 +95,18 @@ Feature generation follows the **OpenXAI SynthGauss** mechanism [@agarwal2022ope
     * `KernelExplainer` / `KernelSHAP` as the **main explainer**: too slow for the full synthetic grid and LIME seed-variance runs.
     * `TreeExplainer` for **logistic regression**: not applicable.
     * `LinearExplainer` for **GBDT**: not applicable.
+    * `LinearExplainer` for **logistic regression** when the target is the probability: it explains log-odds (see above).
 
 | Model | SHAP | LIME | Citations |
 | :--- | :--- | :--- | :--- |
-| Logistic Regression | `shap.LinearExplainer` (exact) | `LimeTabularExplainer`, `num_samples=1000`, `discretize_continuous=False`, fixed `random_state` | [@lundberg2017unified; @lundberg2020local; @ribeiro2016why] |
-| GBDT (XGBoost / LightGBM) | `shap.TreeExplainer(feature_perturbation="interventional", data=background_100_to_1000)` | Same LIME configuration | [@lundberg2020local; @janzing2020feature; @ribeiro2016why] |
+| Logistic Regression | Synthetic: `shap.explainers.Exact(f_proba, shap.maskers.Independent(background))`; HELOC: `shap.PermutationExplainer(f_proba, shap.maskers.Independent(background), seed=s)` with `max_evals>=3000` | `LimeTabularExplainer`, `num_samples=1000`, `discretize_continuous=False`, fixed `random_state` | [@lundberg2017unified; @strumbelj2014explaining; @ribeiro2016why] |
+| GBDT (XGBoost / LightGBM) | `shap.TreeExplainer(model, data=background, feature_perturbation="interventional", model_output="probability")` (same 100 background rows) | Same LIME configuration | [@lundberg2020local; @janzing2020feature; @ribeiro2016why] |
 
 **Shared constraints:**
 - Same target output for both explainers: **class-1 predicted probability**.
-- Same background / training sample distribution.
+- Same background sample for all SHAP explainers (the same 100 training rows; the `Independent` masker uses at most 100 rows by default).
 - `KernelExplainer` is **not** used — too slow for the full grid.
-- A known degenerate regime is expected on Logistic Regression: LIME's local surrogate and LinearSHAP can agree by construction. This is a **model-class finding** for H3, not a bug.
+- LIME and SHAP agree by construction on logistic regression **only on the log-odds scale** (the pilot's degenerate result). On the probability scale this no longer holds, so LR becomes a real comparison. We can report the log-odds case as a robustness check.
 
 ---
 
@@ -295,6 +300,17 @@ The MLP is **not** a replacement for LR or GBDT — it is a third model class th
   organization = {PMLR}
 }
 
+@article{strumbelj2014explaining,
+  title   = {{Explaining prediction models and individual predictions with feature contributions}},
+  author  = {{\v{S}}trumbelj, Erik and Kononenko, Igor},
+  journal = {Knowledge and Information Systems},
+  volume  = {41},
+  number  = {3},
+  pages   = {647--665},
+  year    = {2014},
+  doi     = {10.1007/s10115-013-0679-x}
+}
+
 @misc{fico2018heloc,
   title        = {{FICO Explainable Machine Learning Challenge: HELOC Dataset}},
   author       = {{Fair Isaac Corporation}},
@@ -331,6 +347,7 @@ The MLP is **not** a replacement for LR or GBDT — it is a third model class th
 | LIME explainer | `ribeiro2016why` |
 | SHAP framework | `lundberg2017unified` |
 | TreeSHAP / linear-model SHAP implementation | `lundberg2020local` |
+| PermutationExplainer (permutation-sampling Shapley values) | `strumbelj2014explaining` |
 | Interventional vs. observational SHAP | `janzing2020feature` |
 | Theoretical limits / why faithfulness checks matter | `bilodeau2024impossibility` |
 | HELOC dataset | `fico2018heloc`, `openml2024heloc` |
