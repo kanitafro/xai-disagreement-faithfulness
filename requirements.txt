@@ -5,6 +5,7 @@ xgboost>=2.0
 lightgbm>=4.0
 lime>=0.2.0.1
 shap>=0.43
+interpret>=0.6
 scipy>=1.11
 statsmodels>=0.14
 matplotlib>=3.7

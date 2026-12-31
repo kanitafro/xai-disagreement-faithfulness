@@ -74,7 +74,7 @@ Feature generation follows the **OpenXAI SynthGauss** mechanism [@agarwal2022ope
 * **LIME**
     * Use the Python `lime` package, class `LimeTabularExplainer`.
     * **Citation**: `ribeiro2016why` — the original LIME paper.
-    * **Configuration**: `discretize_continuous=False, num_samples=1000–2000`, fixed `random_state` per run. For seed-variance experiments, vary `random_state` and keep everything else fixed.
+    * **Configuration**: `discretize_continuous=False, num_samples=2000, sample_around_instance=False` (the library default, stated explicitly), fixed `random_state` per run. `sample_around_instance` matters: by default LIME samples around the training mean, not the applicant. In a quick synthetic check (tree model, 23 features) switching it changed LIME–SHAP rank agreement from 0.64 to 0.42, so `sample_around_instance=True` and the kernel width are a pre-registered sensitivity check on the exploration split. For seed-variance experiments, vary `random_state` and keep everything else fixed.
     * **Why**: This is the standard tabular LIME implementation. Reducing num_samples from the default 5000 keeps runtime manageable without changing the method’s logic.
 
 * **SHAP for Logistic Regression**
@@ -143,9 +143,9 @@ Disagreement is **not** a standalone truth detector. If it is mostly measurement
 
 ## 6. Real Dataset Decision — HELOC
 
-- **Dataset:** FICO HELOC, OpenML ID `45023` [@fico2018heloc; @openml2024heloc; @vanschoren2013openml].
+- **Dataset:** FICO HELOC, OpenML ID `45553` (FICO-HELOC-cleaned: all 23 features; rows that are entirely `-9` removed; special values `-7`, `-8`, `-9` encoded as missing) [@fico2018heloc; @openml2024heloc; @vanschoren2013openml]. Not ID `45023`: that copy was transformed for a tabular benchmark (10,000 rows, 22 features).
 - **Why:** tangible high-stakes credit decision; strong bureau-history collinearity; already a standard tabular XAI benchmark in OpenXAI [@agarwal2022openxai].
-- **Preprocessing policy (documented in `data/raw/README.md`):** treat HELOC special values (`-7`, `-8`, `-9`) explicitly; do not silently impute. Report the exact policy.
+- **Preprocessing policy (documented in `data/raw/README.md`):** special values arrive as missing in `45553`; impute with the training-fold median and add a missing-indicator only for features where missing values exceed 5%, so LIME and mean replacement never create impossible values. Report the exact policy and the final row count.
 - **Scope for course project:** HELOC only. A second domain (e.g., Breast Cancer Wisconsin) is deferred to the publication extension.
     - **Second dataset**: Keep it as a publication extension, not a Week 1–3 requirement. Add it only after the course submission, when the synthetic grid and HELOC pipeline are stable.
 
@@ -193,7 +193,7 @@ Keep the network small and deterministic — a large network is unnecessary for 
 | Explainer | Implementation | Why |
 | :--- | :--- | :--- |
 | **SHAP** | `shap.DeepExplainer` with a **fixed background of 100–200 training rows** | Fast gradient-based SHAP approximation for neural networks; averages over the background distribution so attributions sum approximately to $f(x) - E[f(x)]$ |
-| **LIME** | Same `LimeTabularExplainer` configuration as LR/GBDT: `num_samples=1000`, `discretize_continuous=False`, fixed `random_state` | Keeps the explainer configuration identical across model classes, so disagreement is attributable to model geometry, not explainer settings |
+| **LIME** | Same `LimeTabularExplainer` configuration as LR/GBDT: `num_samples=2000`, `discretize_continuous=False`, `sample_around_instance=False`, fixed `random_state` | Keeps the explainer configuration identical across model classes, so disagreement is attributable to model geometry, not explainer settings |
 
 **Why not `KernelExplainer` for the MLP:** `KernelExplainer` is model-agnostic but requires thousands of forward passes per instance; it is too slow for the full grid and LIME seed-variance runs. `DeepExplainer` is the standard neural-network SHAP path in the `shap` library.
 
@@ -206,7 +206,7 @@ Keep the network small and deterministic — a large network is unnecessary for 
 | Synthetic $\rho$ grid | 0.0, 0.3, 0.6, 0.9 | same | same |
 | Interaction | additive, pairwise | same | same |
 | Seeds | 5 | 5 | 5 |
-| SHAP explainer | `LinearExplainer` | `TreeExplainer` (interventional) | `DeepExplainer` (fixed background) |
+| SHAP explainer | `Exact` (synthetic) / `PermutationExplainer` (HELOC), probability target | `TreeExplainer` (interventional, probability) | `DeepExplainer` (fixed background) |
 | LIME explainer | `LimeTabularExplainer` | same | same |
 | HELOC | yes | yes | yes |
 | Faithfulness metrics | marginal + conditional masking | same | same |
@@ -320,11 +320,11 @@ The MLP is **not** a replacement for LR or GBDT — it is a third model class th
 }
 
 @misc{openml2024heloc,
-  title        = {{HELOC (Home Equity Line of Credit)}},
+  title        = {{FICO-HELOC-cleaned}},
   author       = {{OpenML}},
-  year         = {2024},
+  year         = {2023},
   howpublished = {[Data set]},
-  note         = {OpenML ID 45023. \url{https://www.openml.org/d/45023}}
+  note         = {OpenML ID 45553. \url{https://www.openml.org/d/45553}}
 }
 
 @article{vanschoren2013openml,
